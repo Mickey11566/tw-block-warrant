@@ -122,8 +122,8 @@ jobs:
       - name: Commit and push
         if: steps.twcheck.outputs.is_trading == 'true'
         run: |
-          git config --global user.email "voidful.stack@gmail.com"
-          git config --global user.name "Voidful"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
 
           git add data report.html index.html signals.json || true
 

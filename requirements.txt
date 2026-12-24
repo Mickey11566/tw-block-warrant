@@ -1,2 +1,2 @@
-pandas
+pandas<4
 exchange_calendars

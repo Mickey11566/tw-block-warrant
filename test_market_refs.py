@@ -7,8 +7,10 @@ from unittest import mock
 
 import pandas as pd
 
+import block_trades as bt
 import market_refs as m
 import update
+import warrant_flows as wf
 
 FINAL = "本統計資訊含一般、零股、盤後定價、鉅額，不含拍賣、標購。"
 EARLY = "本統計資訊含一般、零股、盤後定價，不含鉅額、拍賣、標購。"
@@ -74,6 +76,44 @@ class FinalInstTest(unittest.TestCase):
         self.assertEqual([update.inst_is_final(d, path) for d in ("2026-12-23", "2026-12-24")], [True, False])
         m.INST_IS_FINAL["2026-12-23"] = False
         self.assertFalse(update.inst_is_final("2026-12-23", path))
+
+
+INST_FIELDS = ["證券代號", "證券名稱", "外陸資買賣超股數(不含外資自營商)", "外資自營商買賣超股數", "投信買賣超股數", "自營商買賣超股數", "三大法人買賣超股數"]
+PRICE_FIELDS = ["證券代號", "成交股數", "成交筆數", "成交金額", "最高價", "最低價", "收盤價", "漲跌(+/-)", "最後揭示買價", "最後揭示買量", "最後揭示賣價", "最後揭示賣量", "標的代號", "標的名稱"]
+
+
+class ShiftedRowsTest(unittest.TestCase):
+    """證交所忙的時候，有些列的欄位會錯位：每一列都要核對，對不上的不能存"""
+
+    def test_法人_三者相加要等於合計(self):
+        rows = [["2330", "台積電", "-100", "10", "30", "5", "-55"], ["2317", "鴻海", "100", "0", "0", "0", "130"], ["2454", "聯發科", "1", "2", "3"]]
+        with mock.patch.object(m, "_fetch_json", return_value={"stat": "OK", "fields": INST_FIELDS, "data": rows, "notes": [FINAL]}):
+            df, bad, total = m._fetch_inst_once("20261224")
+        self.assertEqual([df["code"].tolist(), df["total_net"].tolist(), bad, total], [["2330"], [-55.0], 2, 3])
+        self.assertTrue(df.attrs["final"])
+
+    def test_收盤價_要在最低和最高之間_沒成交的不算錯(self):
+        def row(code, high, low, close):
+            return [code, "1,000", "3", "10,000", high, low, close] + ["0"] * 7
+        rows = [row("2330", "1,010.00", "990.00", "1,000.00"), row("1312A", "--", "--", "--"), row("2317", "200.00", "210.00", "200.00")]
+        with mock.patch.object(m, "_fetch_json", return_value={"stat": "OK", "tables": [{"fields": PRICE_FIELDS, "data": rows}]}):
+            df, bad, total = m._fetch_closes_once("20261224")
+        self.assertEqual([df["code"].tolist(), df["close"].tolist(), bad, total], [["2330"], [1000.0], 1, 3])
+
+    def test_鉅額_成交價乘股數要等於金額(self):
+        rows = [["2330", "台積電", "配對交易", "1,000.00", "10,000", "10,000,000"], ["1476", "儒鴻", "配對交易", "", "540.09", "85,000"], ["總計", "", "", "", "95,000", "55,907,650"]]
+        with mock.patch.object(bt, "_fetch_json", return_value={"stat": "OK", "data": rows}):
+            df, bad, total = bt._fetch_once("20261224")
+        self.assertEqual([df["code"].tolist(), bad, total], [["2330"], 1, 2])
+
+    def test_權證_只看有成交的_錯位的不加進去(self):
+        def row(code, vol, value, low, close):
+            return [code, vol, "1", value, "1.20", low, close, "<p>+</p>", "1.10", "5", "1.20", "5", "2330", "台積電"]
+        rows = [row("030001", "1,000", "1,100", "1.00", "1.10"), row("030002", "0", "0", "--", "--"), row("030003", "2,000", "9,999", "1.00", "<p>+</p>")]
+        replies = [{"stat": "OK", "tables": [{"fields": PRICE_FIELDS, "data": rows}]}, {"stat": "很抱歉，沒有符合條件的資料!"}]
+        with mock.patch.object(wf, "_fetch_json", side_effect=replies), mock.patch.object(wf.time, "sleep"):
+            df, bad, total = wf._fetch_once("20261224")
+        self.assertEqual([df["underlying"].tolist(), df["call_value"].tolist(), bad, total], [["2330"], [1100.0], 1, 2])
 
 
 if __name__ == "__main__":

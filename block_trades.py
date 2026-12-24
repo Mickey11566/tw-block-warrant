@@ -50,7 +50,7 @@ TIMEOUT = 30
 COLUMNS = ["date", "code", "name", "trade_type", "price", "shares", "value"]
 
 from storage import load_history as _load_hist, save_history as _save_hist  # noqa: E402
-from twse_http import fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
+from twse_http import fetch_clean, fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
 
 
 def _fetch_json(url):
@@ -77,6 +77,11 @@ def fetch_block_trades(date_str, verbose=False):
     -------
     pd.DataFrame(COLUMNS)；非交易日/無資料回空 DataFrame；網路錯誤拋例外。
     """
+    return fetch_clean(lambda: _fetch_once(date_str, verbose), f"{date_str} 鉅額交易")
+
+
+def _fetch_once(date_str, verbose=False):
+    """抓一次，回傳（資料, 對不上的列數, 總列數）：成交價 × 股數要等於成交金額。"""
     ymd = str(date_str).replace("-", "")
     try:
         d = _fetch_json(API_URL.format(date=ymd))
@@ -86,9 +91,9 @@ def fetch_block_trades(date_str, verbose=False):
         raise
     if d.get("stat") != "OK":
         _check_stat(d)   # 限流假錯誤 → raise；真無資料 → 空表
-        return pd.DataFrame(columns=COLUMNS)
+        return pd.DataFrame(columns=COLUMNS), 0, 0
     if not d.get("data"):
-        return pd.DataFrame(columns=COLUMNS)
+        return pd.DataFrame(columns=COLUMNS), 0, 0
 
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
     rows = [
@@ -105,7 +110,9 @@ def fetch_block_trades(date_str, verbose=False):
         # JSON 最後一列是「總計」彙總列（非交易），吃進去金額會整整多一倍
         if _CODE_RE.match(r[0].strip())
     ]
-    return pd.DataFrame(rows, columns=COLUMNS)
+    df = pd.DataFrame(rows, columns=COLUMNS)
+    good = (df["price"] * df["shares"] - df["value"]).abs() <= 0.002 * df["value"]
+    return df[good].reset_index(drop=True), int((~good).sum()), len(df)
 
 
 def load_block_history(base=HISTORY_BASE, years=None):

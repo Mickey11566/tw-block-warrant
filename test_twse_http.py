@@ -34,5 +34,25 @@ class OtherDayTest(unittest.TestCase):
             self.fetch(WRONG, WRONG, WRONG)
 
 
+class CleanRowsTest(unittest.TestCase):
+    def fetch(self, *replies):
+        with mock.patch.object(h.time, "sleep"), mock.patch("builtins.print"):
+            return h.fetch_clean(mock.Mock(side_effect=replies), "法人")
+
+    def test_有壞列就重抓_都對了就停(self):
+        self.assertEqual(self.fetch(("a", 0, 100)), "a")
+        self.assertEqual(self.fetch(("a", 30, 100), ("b", 0, 100)), "b")
+
+    def test_一直有壞列_少的話用最少的那次_太多就當作失敗(self):
+        self.assertEqual(self.fetch(("a", 9, 100), ("b", 2, 100), ("c", 4, 100)), "b")
+        with self.assertRaisesRegex(RuntimeError, "6 列數字對不上"):
+            self.fetch(*[("a", 6, 100)] * 3)
+
+    def test_第一次就失敗要拋出來_重抓才失敗就用前面那次(self):
+        with self.assertRaisesRegex(RuntimeError, "斷線"):
+            self.fetch(RuntimeError("斷線"))
+        self.assertEqual(self.fetch(("a", 2, 100), RuntimeError("斷線")), "a")
+
+
 if __name__ == "__main__":
     unittest.main()

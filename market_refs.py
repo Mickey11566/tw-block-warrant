@@ -52,7 +52,7 @@ def _is_final_inst(notes):
     note = next((n for n in notes or [] if "本統計資訊含" in n), "")
     return "鉅額" in note.split("不含")[0]
 
-from twse_http import fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
+from twse_http import fetch_clean, fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
 
 
 def _fetch_json(url):
@@ -77,11 +77,16 @@ def _check_stat(d):
 
 def fetch_stock_closes(date_str):
     """單日全市場個股收盤價（不含權證/牛熊證）；非交易日回空 DataFrame。"""
+    return fetch_clean(lambda: _fetch_closes_once(date_str), f"{date_str} 收盤價")
+
+
+def _fetch_closes_once(date_str):
+    """抓一次，回傳（資料, 對不上的列數, 總列數）：收盤價要在最低價和最高價之間。"""
     ymd = str(date_str).replace("-", "")
     d = _fetch_json(CLOSE_URL.format(date=ymd))
     if d.get("stat") != "OK":
         _check_stat(d)
-        return pd.DataFrame(columns=CLOSE_COLUMNS)
+        return pd.DataFrame(columns=CLOSE_COLUMNS), 0, 0
     fields, data = None, None
     for t in d.get("tables") or []:
         f = t.get("fields") or []
@@ -89,25 +94,39 @@ def fetch_stock_closes(date_str):
             fields, data = f, t["data"]
             break
     if not data:
-        return pd.DataFrame(columns=CLOSE_COLUMNS)
+        return pd.DataFrame(columns=CLOSE_COLUMNS), 0, 0
 
     i_code, i_close = fields.index("證券代號"), fields.index("收盤價")
+    i_high, i_low = fields.index("最高價"), fields.index("最低價")
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
-    rows = [{"date": iso, "code": str(r[i_code]).strip(), "close": _num(r[i_close])}
-            for r in data]
-    df = pd.DataFrame(rows, columns=CLOSE_COLUMNS)
-    return df[df["close"].notna()].reset_index(drop=True)
+    rows, bad = [], 0
+    for r in data:
+        if len(r) == len(fields) and str(r[i_close]).strip() == "--":
+            continue               # 當天沒有成交價
+        if len(r) < len(fields) or not _num(r[i_low]) <= _num(r[i_close]) <= _num(r[i_high]):
+            bad += 1
+            continue
+        rows.append({"date": iso, "code": str(r[i_code]).strip(), "close": _num(r[i_close])})
+    return pd.DataFrame(rows, columns=CLOSE_COLUMNS), bad, len(data)
 
 
 def fetch_inst_flows(date_str):
     """單日全市場三大法人買賣超（股數）；非交易日回空 DataFrame。"""
+    df = fetch_clean(lambda: _fetch_inst_once(date_str), f"{date_str} 法人")
+    if len(df):
+        INST_IS_FINAL[df["date"].iloc[0]] = df.attrs["final"]
+    return df
+
+
+def _fetch_inst_once(date_str):
+    """抓一次，回傳（資料, 對不上的列數, 總列數）：外資＋投信＋自營商要等於官方的三大法人合計。"""
     ymd = str(date_str).replace("-", "")
     d = _fetch_json(T86_URL.format(date=ymd))
     if d.get("stat") != "OK":
         _check_stat(d)
-        return pd.DataFrame(columns=INST_COLUMNS)
+        return pd.DataFrame(columns=INST_COLUMNS), 0, 0
     if not d.get("data"):
-        return pd.DataFrame(columns=INST_COLUMNS)
+        return pd.DataFrame(columns=INST_COLUMNS), 0, 0
     f = d["fields"]
 
     def _idx(*names):
@@ -126,26 +145,23 @@ def fetch_inst_flows(date_str):
     i_tot = _idx("三大法人買賣超股數")
     if None in (i_for, i_tru, i_dlr, i_tot):
         raise ValueError(f"T86 欄位無法辨識: {f}")
-    need = max(x for x in (i_code, i_for, i_fdl, i_tru, i_dlr) if x is not None)
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
-    rows = []
+    rows, bad = [], 0
     for r in d["data"]:
-        # 少數日子有短列（缺尾端欄位，例：2026-06-04 有 16 欄列）
-        if len(r) <= need:
+        if len(r) < len(f):        # 欄數不夠，後面的數字一定錯位（2026-06-04 遇過，重抓就正常）
+            bad += 1
             continue
-        for_n, tru_n, dlr_n = _num(r[i_for]), _num(r[i_tru]), _num(r[i_dlr])
-        if len(r) > i_tot:
-            tot = _num(r[i_tot])
-        else:   # 缺合計欄 → 官方定義 fallback：外陸資+外資自營商+投信+自營商
-            parts = [for_n, tru_n, dlr_n]
-            if i_fdl is not None and len(r) > i_fdl:
-                parts.append(_num(r[i_fdl]))
-            tot = float(pd.Series(parts).sum(skipna=True))
+        for_n, tru_n, dlr_n, tot = (_num(r[i]) for i in (i_for, i_tru, i_dlr, i_tot))
+        fdl_n = _num(r[i_fdl]) if i_fdl is not None else 0.0
+        if not abs(for_n + fdl_n + tru_n + dlr_n - tot) < 1:
+            bad += 1
+            continue
         rows.append({"date": iso, "code": str(r[i_code]).strip(),
                      "foreign_net": for_n, "trust_net": tru_n,
                      "dealer_net": dlr_n, "total_net": tot})
-    INST_IS_FINAL[iso] = _is_final_inst(d.get("notes"))
-    return pd.DataFrame(rows, columns=INST_COLUMNS)
+    df = pd.DataFrame(rows, columns=INST_COLUMNS)
+    df.attrs["final"] = _is_final_inst(d.get("notes"))
+    return df, bad, len(d["data"])
 
 
 from storage import load_history as _load_hist, save_history as _save_hist  # noqa: E402

@@ -9,6 +9,7 @@ TWSE 對高頻抓取的反爬蟲：不回 429，而是 `HTTP 307 Temporary Redir
 - 節奏 REQUEST_PAUSE 可用環境變數 TWSTK_PAUSE 覆寫（深挖放慢避免觸發封鎖）。
 - 核對報表標題上的日期：證交所忙的時候會回「別天的報表」
   （2025-12-18 的法人和收盤價，曾經被存成 2025-05-27、2025-07-10 等好幾天）。
+- 核對每一列的數字：同樣是忙的時候，有些列的欄位會往後錯一格（fetch_clean）。
 """
 import os
 import re
@@ -63,3 +64,31 @@ def fetch_json(url, timeout=60):
             last = e
             continue               # 網路暫時性 → 重試
     raise last
+
+
+def fetch_clean(fetch, label):
+    """
+    重抓到每一列的數字都對得上為止。fetch() 要回傳（對得上的資料, 對不上的列數, 總列數）。
+
+    證交所忙的時候，有些列的欄位會錯位（例：鉅額交易的「股數」其實是成交價），隔一下重抓就正常。
+    三次都有壞列：很少就用壞列最少的那次（少那幾檔），超過 5% 就當作失敗，由補洞機制下次再抓。
+    """
+    best = None
+    for wait in (0,) + _RETRY_WAITS:
+        if wait:
+            time.sleep(wait)
+        try:
+            got = fetch()
+        except Exception:
+            if best is None:
+                raise
+            break                  # 重抓失敗，就用前面那次
+        if best is None or got[1] < best[1]:
+            best = got
+        if not got[1]:
+            break
+        print(f"   ⚠️ {label} 有 {got[1]} 列數字對不上")
+    data, bad, total = best
+    if bad > 0.05 * total:
+        raise RuntimeError(f"{label} 有 {bad} 列數字對不上（共 {total} 列）")
+    return data

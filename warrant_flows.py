@@ -60,7 +60,7 @@ COLUMNS = ["date", "underlying", "underlying_name"] + [
     f"{side}_{m}" for side, _ in SIDES for m in _METRICS
 ] + QUAL_COLS
 
-from twse_http import fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
+from twse_http import fetch_clean, fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
 
 
 def _fetch_json(url):
@@ -110,9 +110,15 @@ def fetch_warrant_flows(date_str, verbose=False):
     -------
     pd.DataFrame(COLUMNS)；非交易日/無資料回空 DataFrame；網路錯誤拋例外。
     """
+    return fetch_clean(lambda: _fetch_once(date_str, verbose), f"{date_str} 權證")
+
+
+def _fetch_once(date_str, verbose=False):
+    """抓一次，回傳（資料, 對不上的列數, 有成交的列數）：收盤價要在最低價和最高價之間。"""
     ymd = str(date_str).replace("-", "")
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
     agg = {}   # underlying -> dict
+    bad = total = 0
 
     for side, mi_type in SIDES:
         d = _fetch_json(API_URL.format(date=ymd, type=mi_type))
@@ -128,6 +134,7 @@ def fetch_warrant_flows(date_str, verbose=False):
         i_chg = fields.index("漲跌(+/-)")
         i_und = fields.index("標的代號")
         i_unm = fields.index("標的名稱")
+        i_high, i_low, i_close = (fields.index(c) for c in ("最高價", "最低價", "收盤價"))
         is_call = side == "call"
         if is_call:   # 品質欄只取認購側
             i_bid = fields.index("最後揭示買價")
@@ -136,9 +143,13 @@ def fetch_warrant_flows(date_str, verbose=False):
             i_askq = fields.index("最後揭示賣量")
 
         for r in data:
-            vol = _num(r[i_vol])
-            if vol <= 0:
+            if len(r) == len(fields) and str(r[i_vol]).strip() == "0":
                 continue
+            total += 1
+            if len(r) < len(fields) or not 0 < _num(r[i_low]) <= _num(r[i_close]) <= _num(r[i_high]):
+                bad += 1
+                continue
+            vol = _num(r[i_vol])
             und = str(r[i_und]).strip()
             rec = agg.setdefault(und, {"underlying_name": str(r[i_unm]).strip()})
             val = _num(r[i_val])
@@ -163,7 +174,7 @@ def fetch_warrant_flows(date_str, verbose=False):
         time.sleep(1.0)   # 同日兩個 type 間的小間隔
 
     if not agg:
-        return pd.DataFrame(columns=COLUMNS)
+        return pd.DataFrame(columns=COLUMNS), bad, total
 
     rows = []
     for und, rec in agg.items():
@@ -182,7 +193,7 @@ def fetch_warrant_flows(date_str, verbose=False):
     df = pd.DataFrame(rows, columns=COLUMNS).sort_values("underlying")
     if verbose:
         print(f"   {iso}: {len(df)} 個標的有權證成交")
-    return df.reset_index(drop=True)
+    return df.reset_index(drop=True), bad, total
 
 
 from storage import load_history as _load_hist, save_history as _save_hist  # noqa: E402

@@ -41,6 +41,17 @@ TIMEOUT = 60
 CLOSE_COLUMNS = ["date", "code", "close"]
 INST_COLUMNS = ["date", "code", "foreign_net", "trust_net", "dealer_net", "total_net"]
 
+# 法人每次都重抓最近幾個交易日：下午先公布初版（不含鉅額、投信綜合帳戶），約 19:30 才更新成最終版。
+# 判斷鉅額方向要靠「含鉅額」的數字，所以一定要換成最終版
+INST_RECHECK_DAYS = 3
+INST_IS_FINAL = {}   # 這次抓到的是不是最終版：日期 → True / False
+
+
+def _is_final_inst(notes):
+    """報表說明會寫「含…鉅額」或「不含鉅額」；沒有「含鉅額」就當作初版。"""
+    note = next((n for n in notes or [] if "本統計資訊含" in n), "")
+    return "鉅額" in note.split("不含")[0]
+
 from twse_http import fetch_json as _http_fetch, REQUEST_PAUSE as _REQUEST_PAUSE  # noqa: E402
 
 
@@ -133,6 +144,7 @@ def fetch_inst_flows(date_str):
         rows.append({"date": iso, "code": str(r[i_code]).strip(),
                      "foreign_net": for_n, "trust_net": tru_n,
                      "dealer_net": dlr_n, "total_net": tot})
+    INST_IS_FINAL[iso] = _is_final_inst(d.get("notes"))
     return pd.DataFrame(rows, columns=INST_COLUMNS)
 
 
@@ -149,13 +161,14 @@ def load_inst_history(base=INST_BASE, years=None):
 
 def _update_history(base, columns, fetch_fn, label,
                     first_start=None, end_date=None, deepen_to=None,
-                    keep_years=None, verbose=True):
+                    keep_years=None, verbose=True, recheck=0):
     """
     通用增量更新（邏輯同 block_trades.update_block_history）：
     - 首次執行（無歷史檔）：從 first_start 開始回補（預設今天）。
     - 之後：從歷史最後日期的次日補到 end_date（預設今天）。
     - deepen_to：往「過去」回補——補齊 deepen_to → 歷史最早日前一日的缺口。
     - 同一日重跑整日覆蓋，避免重複列。
+    - recheck：最近幾個已經有的交易日也重抓，把初版換成最終版。
     """
     end = pd.Timestamp(end_date) if end_date else pd.Timestamp(date.today())
     hist = _load_hist(base, columns)
@@ -174,6 +187,8 @@ def _update_history(base, columns, fetch_fn, label,
             older = [d for d in pd.date_range(dt, dmin - timedelta(days=1), freq="D")
                      if d.weekday() < 5]
             days = older + days   # 先補舊、再補新
+    if recheck and len(hist):
+        days = [pd.Timestamp(d) for d in sorted(set(hist["date"]))[-recheck:]] + days
     if not days:
         if verbose:
             print(f"📦 [{label}] 歷史已是最新（至 {hist['date'].max() if len(hist) else '—'}）")
@@ -192,6 +207,11 @@ def _update_history(base, columns, fetch_fn, label,
             print(f"   ⚠️ {ymd} 失敗，略過: {e}")
             time.sleep(_REQUEST_PAUSE)
             continue
+        # 重抓到的列數明顯變少，是證交所給了不完整的資料，保留原本的
+        if len(df) < 0.95 * int((hist["date"] == d.strftime("%Y-%m-%d")).sum()):
+            print(f"   ⚠️ {ymd} 只有 {len(df)} 列，不完整，保留原本的")
+            df = df.iloc[0:0]
+            INST_IS_FINAL.pop(d.strftime("%Y-%m-%d"), None)   # 沒存進去，不能算最終版
         if len(df):
             new_frames.append(df)
             fetched += 1
@@ -211,7 +231,7 @@ def _update_history(base, columns, fetch_fn, label,
     merged = pd.concat([hist, new_df], ignore_index=True)
     merged = _save_hist(base, merged, keep_years=keep_years, sort_cols=("date", "code"))
     if verbose:
-        print(f"   ✅ [{label}] 新增 {len(new_dates)} 日，累積 {len(merged)} 筆 → {base}/")
+        print(f"   ✅ [{label}] 更新 {len(new_dates)} 日，累積 {len(merged)} 筆 → {base}/")
     return merged
 
 
@@ -228,4 +248,5 @@ def update_inst_history(base=INST_BASE, first_start=None, end_date=None,
     """增量更新三大法人買賣超。首次執行從 first_start（通常=鉅額歷史最早日）回補。"""
     return _update_history(base, INST_COLUMNS, fetch_inst_flows, "法人",
                            first_start=first_start, end_date=end_date,
-                           deepen_to=deepen_to, keep_years=keep_years, verbose=verbose)
+                           deepen_to=deepen_to, keep_years=keep_years, verbose=verbose,
+                           recheck=INST_RECHECK_DAYS)

@@ -94,6 +94,7 @@ SLICE_DAYS = 200   # 訊號計算只需近期資料；深歷史留給 validate.p
 # signals.json 正式 schema（內嵌於輸出 "schema" 欄，供串接者對照；詳見 SCHEMA.md）
 SIGNALS_SCHEMA = {
     "date": "資料日 (YYYY-MM-DD)",
+    "inst_final": "法人買賣超是不是最終版；false＝初版（不含鉅額交易），約 19:30 後重跑才會換掉",
     "primary_window": "主窗名稱（頂層 buy_signals/excluded_hedge/block_directions 皆此窗）",
     "params": "本次計算參數（門檻/偵查窗等）",
     "buy_signals": "主窗 🟢 同向買入清單（record 陣列，欄位見 record_fields）",
@@ -552,7 +553,21 @@ def _resonance_card(evs, windows, primary):
 </div>"""
 
 
+def inst_is_final(latest, path=SIGNALS_JSON):
+    """資料日的法人買賣超是不是最終版；這次沒抓到就沿用上次的判斷。"""
+    if latest in _mr.INST_IS_FINAL:
+        return _mr.INST_IS_FINAL[latest]
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return old.get("date") == latest and old.get("inst_final") is True
+
+
 def write_report(ev, trades, latest, args, evs=None, windows=(), primary=""):
+    inst_final = inst_is_final(latest)
+    inst_note = "" if inst_final else f"<b>{latest} 的法人買賣超還是初版（不含鉅額交易），晚上會換成最終版。</b>"
     buy_tbl = ev[ev["verdict"] == "same_dir_buy"].sort_values("score", ascending=False)
     hedge_tbl = ev[ev["verdict"] == "hedge_suspect"].sort_values("blk_value", ascending=False)
     all_tbl = ev.copy()
@@ -667,7 +682,7 @@ def write_report(ev, trades, latest, args, evs=None, windows=(), primary=""):
 </div>
 
 <footer>來源：TWSE 鉅額交易日成交資訊（BFIAUU）、每日收盤行情（MI_INDEX，權證表 0999/0999P + 個股收盤價）、
-三大法人買賣超（T86，統計含鉅額交易）。僅上市；上櫃不含。
+三大法人買賣超（T86，統計含鉅額交易）。{inst_note}僅上市；上櫃不含。
 鉅額交易不揭露買賣方，方向為溢折價與法人流推估，非事實揭露，僅供研究參考。</footer>
 </div></body></html>"""
     for p in (HTML_FILE, INDEX_FILE):
@@ -685,6 +700,7 @@ def write_report(ev, trades, latest, args, evs=None, windows=(), primary=""):
     payload = {
         "schema": SIGNALS_SCHEMA,
         "date": latest,
+        "inst_final": inst_final,
         "primary_window": primary,
         "params": {"streak_min": args.streak_min, "vol_mult": args.vol_mult,
                    "vol_lookback": args.vol_lookback,

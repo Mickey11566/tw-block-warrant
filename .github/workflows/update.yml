@@ -7,6 +7,8 @@ on:
     # 含週六以涵蓋補班交易日；實際是否交易日由 XTAI 行事曆判定。
     # 注意：GitHub cron 可能延遲數分鐘，實際落地約 19:00–19:15。
     - cron: '0 11 * * 1-6'
+    # 20:30 再跑一次，換成含鉅額交易的法人最終版（約 19:30 更新）；已經是最終版就自動跳過
+    - cron: '30 12 * * 1-6'
   workflow_dispatch:
     inputs:
       backfill:
@@ -23,6 +25,11 @@ on:
         default: '6'
       scheduled:
         description: '外部定時服務準時觸發用：true＝套用與排程相同的交易日判定，且當天已處理過就跳過'
+        required: false
+        default: 'false'
+
+      final:
+        description: '晚上補抓最終版用：true＝跑完後法人資料還是初版就讓這次失敗，排程會再試'
         required: false
         default: 'false'
 
@@ -79,7 +86,8 @@ jobs:
                   is_trading = bool(cal.is_session(pd.Timestamp(tw)))
                   print("本次所屬日（台灣）", tw, "交易日?", is_trading)
                   # 漏跑偵測：signals.json 的 date = 最近一次完成判定的交易日
-                  last = json.load(open("signals.json", encoding="utf-8")).get("date")
+                  signals = json.load(open("signals.json", encoding="utf-8"))
+                  last = signals.get("date")
                   if last:
                       start = pd.Timestamp(last) + pd.Timedelta(days=1)
                       end = pd.Timestamp(tw) - pd.Timedelta(days=1)
@@ -88,10 +96,10 @@ jobs:
                       print("最近完成判定日", last, "→ 未處理的交易日", missed or "無")
                   else:
                       print("::warning::signals.json 沒有 date，無法做漏跑偵測")
-                  # 冪等：外部準時觸發與 GitHub 備援排程都會跑，同一交易日只處理一次
-                  if is_trading and last and last >= tw.isoformat():
+                  # 冪等：外部準時觸發與 GitHub 備援排程都會跑；法人已經是最終版才跳過，還是初版就再跑一次
+                  if is_trading and last and last >= tw.isoformat() and signals.get("inst_final") is True:
                       is_trading = False
-                      print(f"{tw} 已處理過（signals.json date={last}），本次為重複觸發 → 跳過")
+                      print(f"{tw} 已處理過（signals.json date={last}，法人最終版），本次為重複觸發 → 跳過")
                   if missed and is_trading:
                       # 原始資料會由增量抓取自動補回，但被跳過那天的「判定歷史」不會產生
                       print(f"::warning::漏跑交易日 {', '.join(missed)}：原始資料本次會自動補抓，"
@@ -136,6 +144,18 @@ jobs:
           git fetch --no-tags --depth=50 origin main:refs/remotes/origin/main
           git rebase --autostash origin/main
           git push origin HEAD:main
+
+      # 已經算好的先存好，再檢查；失敗的話排程會再試一次
+      - name: Check final version
+        if: inputs.final == 'true' && steps.twcheck.outputs.is_trading == 'true'
+        run: |
+          python - <<'PY'
+          import json, sys
+          s = json.load(open("signals.json", encoding="utf-8"))
+          print("資料日", s["date"], "法人最終版?", s.get("inst_final"))
+          if not s.get("inst_final"):
+              sys.exit(f"{s['date']} 的法人買賣超還是初版")
+          PY
 
       # 漏跑警報：本次判定為非交易日而跳過，但最近的交易日還沒處理 → 讓 run 變紅，GitHub 會寄信。
       - name: Missed-run alarm

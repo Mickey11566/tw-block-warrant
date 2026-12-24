@@ -8,6 +8,7 @@
 |---|---|
 | `schema` | 本檔欄位自述（與本文件一致） |
 | `date` | 資料日 `YYYY-MM-DD` |
+| `inst_final` | 法人買賣超是不是最終版；`false` ＝初版（不含鉅額交易），方向可能不準 |
 | `primary_window` | 主窗名稱；頂層 `buy_signals`/`excluded_hedge`/`block_directions` 皆為此窗 |
 | `params` | 本次計算參數（門檻、偵查窗、主窗等） |
 | `buy_signals` | 主窗 🟢 同向買入清單（record 陣列） |

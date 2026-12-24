@@ -207,11 +207,15 @@ def _update_history(base, columns, fetch_fn, label,
             print(f"   ⚠️ {ymd} 失敗，略過: {e}")
             time.sleep(_REQUEST_PAUSE)
             continue
-        # 重抓到的列數明顯變少，是證交所給了不完整的資料，保留原本的
-        if len(df) < 0.95 * int((hist["date"] == d.strftime("%Y-%m-%d")).sum()):
-            print(f"   ⚠️ {ymd} 只有 {len(df)} 列，不完整，保留原本的")
+        # 已經有的日子，重抓到的比較差就保留原本的：列數明顯變少是資料不完整；
+        # 以前的日子早就是最終版，證交所換版時新舊交錯，偶爾會吐回初版
+        iso = d.strftime("%Y-%m-%d")
+        n_old = int((hist["date"] == iso).sum())
+        is_early = bool(recheck) and d < end and INST_IS_FINAL.get(iso) is False
+        if len(df) < 0.95 * n_old or (n_old and is_early):
+            print(f"   ⚠️ {ymd} 抓到 {len(df)} 列{'，是初版' if is_early else '，不完整'}，保留原本的")
             df = df.iloc[0:0]
-            INST_IS_FINAL.pop(d.strftime("%Y-%m-%d"), None)   # 沒存進去，不能算最終版
+            INST_IS_FINAL.pop(iso, None)   # 沒存進去，不能算最終版
         if len(df):
             new_frames.append(df)
             fetched += 1

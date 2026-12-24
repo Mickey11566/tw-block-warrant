@@ -52,6 +52,13 @@ class FinalInstTest(unittest.TestCase):
         self.assertEqual(out["2026-12-22"]["2535"], 282.0)  # 重抓失敗就保留原本的
         self.assertEqual(out["2026-12-24"].to_dict(), {"2330": 7.0})
 
+    def test_以前的日子拿到初版_保留原本的_今天的初版照存(self):
+        m._save_hist(self.base, day("2026-12-23", {"2330": 5.0}))
+        m.INST_IS_FINAL.update({"2026-12-23": False, "2026-12-24": False})
+        _, out = self.run_update({"20261223": day("2026-12-23", {"2330": 9.0}), "20261224": day("2026-12-24", {"2330": 7.0})})
+        self.assertEqual([out["2026-12-23"]["2330"], out["2026-12-24"]["2330"]], [5.0, 7.0])
+        self.assertEqual(m.INST_IS_FINAL, {"2026-12-24": False})
+
     def test_重抓到不完整的資料_保留原本的_也不算最終版(self):
         m._save_hist(self.base, day("2026-12-23", {str(c): 1.0 for c in range(1000, 1100)}))
         m.INST_IS_FINAL["2026-12-23"] = True

@@ -49,6 +49,7 @@ SIDES = (("call", "0999"), ("put", "0999P"))   # (側別, MI_INDEX type)
 _HERE = os.path.dirname(os.path.abspath(__file__))
 HISTORY_BASE = os.path.join(_HERE, "data", "warrant_flows")   # 年度分檔目錄（storage.py）
 TIMEOUT = 60
+MAX_UNNAMED = 0.05   # 沒寫標的代號的權證最多占幾成；近 50 天實測是 0
 
 _METRICS = ("value", "volume", "trades", "up_value", "down_value", "n")
 # 認購側品質欄（僅 call；put 不需，訊號在 call）
@@ -118,13 +119,13 @@ def _fetch_once(date_str, verbose=False):
     ymd = str(date_str).replace("-", "")
     iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
     agg = {}   # underlying -> dict
-    bad = total = 0
+    bad = total = unnamed = 0
 
     for side, mi_type in SIDES:
         d = _fetch_json(API_URL.format(date=ymd, type=mi_type))
         if d.get("stat") != "OK":
-            _check_stat(d)   # 限流假錯誤 → raise；真非交易日 → 該側跳過
-            continue          # 不 return：保留另一側已聚合的資料（put 查無≠整日無資料）
+            _check_stat(d)   # 限流假錯誤 → raise；真非交易日 → 兩側都沒有
+            continue
         fields, data = _pick_table(d)
         if not data:
             continue
@@ -150,6 +151,9 @@ def _fetch_once(date_str, verbose=False):
                 bad += 1
                 continue
             vol = _num(r[i_vol])
+            if not r[i_und]:   # 到期太久的權證，證交所不再寫標的是哪一檔
+                unnamed += 1
+                continue
             und = str(r[i_und]).strip()
             rec = agg.setdefault(und, {"underlying_name": str(r[i_unm]).strip()})
             val = _num(r[i_val])
@@ -173,8 +177,16 @@ def _fetch_once(date_str, verbose=False):
                     rec["call_askqty"] = rec.get("call_askqty", 0.0) + _num(r[i_askq])
         time.sleep(1.0)   # 同日兩個 type 間的小間隔
 
+    # 8 個月以前的認購有兩成以上對不到股票，再早的幾乎都對不到；存起來會以為那天沒什麼人買
+    if unnamed > MAX_UNNAMED * total:
+        raise RuntimeError(f"{iso} 的權證有 {unnamed / total:.0%} 沒寫標的代號，太久以前的補不回來")
     if not agg:
         return pd.DataFrame(columns=COLUMNS), bad, total
+    # 交易日認購、認售一定都有成交。只有一邊有，是證交所回了假的「沒有資料」；存了就不會再補，
+    # 認購是 0 還會被判成「權證沒有買盤」（2025-07-31、2026-03-30 等 5 天發生過）
+    for side, _ in SIDES:
+        if not any(rec.get(f"{side}_n") for rec in agg.values()):
+            raise RuntimeError(f"{iso} 沒有{'認購' if side == 'call' else '認售'}權證的資料，另一邊卻有")
 
     rows = []
     for und, rec in agg.items():

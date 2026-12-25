@@ -106,14 +106,31 @@ class ShiftedRowsTest(unittest.TestCase):
             df, bad, total = bt._fetch_once("20261224")
         self.assertEqual([df["code"].tolist(), bad, total], [["2330"], 1, 2])
 
+    def warrants(self, call, put, stock="2330"):
+        """call、put 是（代號, 股數, 金額, 最低, 收盤）；空的代表證交所說沒有資料。"""
+        def reply(rows):
+            data = [[code, vol, "1", value, "1.20", low, close, "<p>+</p>", "1.10", "5", "1.20", "5", stock, stock] for code, vol, value, low, close in rows]
+            return {"stat": "OK", "tables": [{"fields": PRICE_FIELDS, "data": data}]} if rows else {"stat": "很抱歉，沒有符合條件的資料!"}
+        with mock.patch.object(wf, "_fetch_json", side_effect=[reply(call), reply(put)]), mock.patch.object(wf.time, "sleep"):
+            return wf._fetch_once("20261224")
+
     def test_權證_只看有成交的_錯位的不加進去(self):
-        def row(code, vol, value, low, close):
-            return [code, vol, "1", value, "1.20", low, close, "<p>+</p>", "1.10", "5", "1.20", "5", "2330", "台積電"]
-        rows = [row("030001", "1,000", "1,100", "1.00", "1.10"), row("030002", "0", "0", "--", "--"), row("030003", "2,000", "9,999", "1.00", "<p>+</p>")]
-        replies = [{"stat": "OK", "tables": [{"fields": PRICE_FIELDS, "data": rows}]}, {"stat": "很抱歉，沒有符合條件的資料!"}]
-        with mock.patch.object(wf, "_fetch_json", side_effect=replies), mock.patch.object(wf.time, "sleep"):
-            df, bad, total = wf._fetch_once("20261224")
-        self.assertEqual([df["underlying"].tolist(), df["call_value"].tolist(), bad, total], [["2330"], [1100.0], 1, 2])
+        call = [("030001", "1,000", "1,100", "1.00", "1.10"), ("030002", "0", "0", "--", "--"), ("030003", "2,000", "9,999", "1.00", "<p>+</p>")]
+        df, bad, total = self.warrants(call, [("03001P", "1,000", "700", "0.70", "0.70")])
+        self.assertEqual([df["underlying"].tolist(), df["call_value"].tolist(), df["put_value"].tolist(), bad, total], [["2330"], [1100.0], [700.0], 1, 3])
+
+    def test_權證_只有一邊有資料_當作抓取失敗(self):
+        one = [("030001", "1,000", "1,100", "1.00", "1.10")]
+        with self.assertRaisesRegex(RuntimeError, "沒有認購權證"):
+            self.warrants([], one)
+        with self.assertRaisesRegex(RuntimeError, "沒有認售權證"):
+            self.warrants(one, [])
+        self.assertTrue(self.warrants([], [])[0].empty)  # 休市日兩邊都沒有
+
+    def test_權證_太久以前的沒寫標的_不能存成沒人買(self):
+        one = [("030001", "1,000", "1,100", "1.00", "1.10")]
+        with self.assertRaisesRegex(RuntimeError, "100% 沒寫標的代號"):
+            self.warrants(one, one, stock=None)
 
 
 if __name__ == "__main__":

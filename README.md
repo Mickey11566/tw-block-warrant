@@ -172,7 +172,7 @@ python research/sweep.py          # 一次回放掃多組設定，比較風報�
 ## 自動化
 
 `.github/workflows/update.yml`：每週一~六 UTC 11:00（**台灣 19:00**）執行，
-XTAI 行事曆判定非交易日自動跳過；抓四份資料 → 判定 → 更新報表 → commit。
+用交易日曆（XTAI 再扣掉證交所公布、它漏掉的休市日，見 `tw_calendar.py`）判定非交易日自動跳過；抓四份資料 → 判定 → 更新報表 → commit。
 （GitHub cron 可能延遲數分鐘，實際落地約 19:00–19:15。）
 
 ## 限制

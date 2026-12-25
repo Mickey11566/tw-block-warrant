@@ -76,8 +76,9 @@ jobs:
                             or os.environ.get("SCHEDULED_INPUT") == "true")
           if scheduled_like:
               try:
-                  import exchange_calendars as xcals, pandas as pd
-                  cal = xcals.get_calendar("XTAI")
+                  import pandas as pd
+                  from tw_calendar import TwCalendar
+                  cal = TwCalendar()  # XTAI 再扣掉證交所公布、它卻漏掉的休市日
                   # 以台灣時間往回推 12 小時判定「本次所屬交易日」（台灣 12:00～隔日 11:59 → 同一天）。
                   # GitHub 排程常延遲數小時；舊寫法用「開始執行的台灣日期」，一旦拖過午夜就判成隔天，
                   # 隔天若休市就整天跳過（2026-10-08 排程拖到 10/09 01:41，被判成補假而漏跑）。

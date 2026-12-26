@@ -149,11 +149,20 @@ jobs:
       # 已經算好的先存好，再檢查；失敗的話排程會再試一次
       - name: Check final version
         if: inputs.final == 'true' && steps.twcheck.outputs.is_trading == 'true'
+        env:
+          SCHEDULED_INPUT: ${{ inputs.scheduled }}
+          REF_DATE: ${{ steps.twcheck.outputs.ref_date }}
         run: |
           python - <<'PY'
-          import json, sys
+          import json, os, sys
+          from datetime import date
+          from twse_http import was_open
           s = json.load(open("signals.json", encoding="utf-8"))
+          ref = os.environ["REF_DATE"]
           print("資料日", s["date"], "法人最終版?", s.get("inst_final"))
+          # 四種資料有一種沒抓到，資料日就不會前進；手動執行的不檢查，因為不一定是交易日。颱風假沒有開盤，也不算
+          if os.environ["SCHEDULED_INPUT"] == "true" and s["date"] != ref and was_open(date.fromisoformat(ref)):
+              sys.exit(f"{ref} 的資料不齊，判定還停在 {s['date']}")
           if not s.get("inst_final"):
               sys.exit(f"{s['date']} 的法人買賣超還是初版")
           PY

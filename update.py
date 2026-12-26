@@ -426,6 +426,22 @@ def heal_recent(block, warr, closes, inst, days=45, keep_years=None, verbose=Tru
     return block, warr, closes, inst
 
 
+def common_day(**sources):
+    """
+    四種資料都有的最新一天。有一種還沒抓到，就先用大家都有的那天：
+    2026-12-02 少了當天的鉅額，3443 被判成「同向買入」，補回來其實是「偏買」。
+    """
+    days = {name: set(df["date"]) for name, df in sources.items()}
+    if not all(days.values()):
+        return None
+    day = max(set.intersection(*days.values()), default=None)
+    newest = max(max(d) for d in days.values())
+    if day != newest:
+        late = "、".join(f"{name}到 {max(d)}" for name, d in days.items())
+        print(f"::warning::{newest} 的資料不齊，先用 {day} 的：{late}")
+    return day
+
+
 # ── 報表 ────────────────────────────────────────────────────────
 _TAG = {"same_dir_buy": "🟢 同向買入", "lean_buy": "🟡 偏買",
         "hedge_suspect": "🚫 避險換倉", "sell_avoid": "🔴 出貨避開",
@@ -769,18 +785,18 @@ def main():
         print("⚠️ 尚無足夠歷史資料，先跑 --backfill 回補")
         return
 
-    warr_dates = sorted(warr[warr["underlying"].astype(str).str.match(STOCK_CODE)]["date"].unique())
-    if not warr_dates:
-        print("⚠️ 權證歷史為空")
+    stock_warr = warr[warr["underlying"].astype(str).str.match(STOCK_CODE)]
+    latest = common_day(鉅額=block, 權證=stock_warr, 收盤價=closes, 法人=inst)
+    if latest is None:
+        print("⚠️ 四種資料沒有共同的日子")
         return
+    warr_dates = sorted(d for d in stock_warr["date"].unique() if d <= latest)
 
     # ── 近期切片：訊號只需近 SLICE_DAYS 天，避免深歷史拖慢每日計算 ──
-    latest = warr_dates[-1]
+    # 每一種都只取到資料日，才不會混到之後的（以前有 5 天混進隔天的鉅額）
     s_from = (pd.Timestamp(latest) - pd.Timedelta(days=SLICE_DAYS)).strftime("%Y-%m-%d")
-    warr_s = warr[warr["date"] >= s_from]
-    block_s = block[block["date"] >= s_from]
-    closes_s = closes[closes["date"] >= s_from]
-    inst_s = inst[inst["date"] >= s_from]
+    warr_s, block_s, closes_s, inst_s = (
+        df[df["date"].between(s_from, latest)] for df in (warr, block, closes, inst))
     warr_dates = [d for d in warr_dates if d >= s_from]
 
     # ── 時間段輪動：每個偵查窗各判定一次 ──

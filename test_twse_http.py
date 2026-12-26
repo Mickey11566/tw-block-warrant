@@ -2,6 +2,7 @@
 import io
 import json
 import unittest
+from datetime import date
 from unittest import mock
 
 import twse_http as h
@@ -9,6 +10,21 @@ import twse_http as h
 T86 = "https://www.twse.com.tw/rwd/zh/fund/T86?date=20261224&selectType=ALLBUT0999&response=json"
 RIGHT = {"stat": "OK", "title": "115年12月24日 三大法人買賣超日報"}
 WRONG = {"stat": "OK", "title": "114年12月18日 三大法人買賣超日報"}
+
+
+class WasOpenTest(unittest.TestCase):
+    def ask(self, day, **reply):
+        with mock.patch.object(h, "fetch_json", **reply), mock.patch("builtins.print"):
+            return h.was_open(date.fromisoformat(day))
+
+    def test_颱風假不在每月成交資訊裡(self):
+        month = {"data": [["115/10/22", "1"], ["115/10/26", "2"]]}
+        self.assertTrue(self.ask("2026-10-22", return_value=month))
+        self.assertFalse(self.ask("2026-10-23", return_value=month))
+
+    def test_問不到就當作有開盤(self):
+        self.assertTrue(self.ask("2026-10-23", side_effect=OSError("連不上")))
+        self.assertTrue(self.ask("2026-10-23", return_value={"stat": "很抱歉，沒有符合條件的資料!"}))
 
 
 class OtherDayTest(unittest.TestCase):

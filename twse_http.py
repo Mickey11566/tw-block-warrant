@@ -66,6 +66,16 @@ def fetch_json(url, timeout=60):
     raise last
 
 
+def was_open(day):
+    """這天真的有開盤嗎：看證交所的每月成交資訊，颱風假也看得出來。問不到就當作有，寧可多提醒。"""
+    try:
+        rows = fetch_json(f"https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date={day:%Y%m}01&response=json")["data"]
+    except Exception as e:
+        print(f"::warning::查不到 {day} 有沒有開盤，當作有：{e}")
+        return True
+    return f"{day.year - 1911}/{day:%m/%d}" in {row[0] for row in rows}
+
+
 def fetch_clean(fetch, label):
     """
     重抓到每一列的數字都對得上為止。fetch() 要回傳（對得上的資料, 對不上的列數, 總列數）。

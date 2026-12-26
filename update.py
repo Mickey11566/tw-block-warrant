@@ -673,7 +673,7 @@ def write_report(ev, trades, latest, args, evs=None, windows=(), primary=""):
 <div class="card">
  <h2>📋 主窗（{_win_label(primary)}）鉅額交易逐筆明細（金額前 30）</h2>
  <p class="gsub">溢折價 = 成交價/當日收盤 − 1（+溢價偏買、−折價偏賣、貼平盤中性）·
- 法人比 = 同日三大法人買賣超金額 ÷ 該筆鉅額金額 · 方向 = 兩證據平均。</p>
+ 法人比 = 同日三大法人買賣超金額 ÷ 該股當天鉅額總金額 · 方向 = 兩證據平均。</p>
  <div class="tbl"><table>
   <tr><th>日期</th><th>證券</th><th>交易別</th><th>成交價</th><th>溢折價</th><th>法人比</th>
   <th>方向</th><th>張數</th><th>金額(百萬)</th></tr>
